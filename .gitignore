@@ -1,0 +1,29 @@
+# Generated files and local environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv*/
+/.publish/
+.env
+.env.*
+
+# Prepare data, third-party source and weights locally
+/data/
+/pretrained/
+/DINOv3/
+*.pt
+*.pth
+*.safetensors
+
+# Training and evaluation outputs
+/runs/
+/outputs/
+*.log
+
+# Local editor and OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
