@@ -223,6 +223,19 @@ class CVRPM(nn.Module):
         opts = config["model"]
         dim = opts.get("projection_dim", 256)
         self.embedding_dim = dim
+        self.seg_patch_adapters = None
+        post_dim = opts.get("post_seg_adapter_dim", 0)
+        if post_dim:
+            if self.architecture_version != 7 or len(self.encoder.task_adapters):
+                raise ValueError("Post-backbone segmentation needs V7 with internal adapters disabled")
+            width = self.encoder.feature_dim
+            # Keep the native patches intact for classification and the native pixel heads.
+            # No skip, scale, or zero initialization of the output projection.
+            self.seg_patch_adapters = nn.ModuleList([
+                nn.Sequential(nn.LayerNorm(width), nn.Linear(width, post_dim),
+                              nn.GELU(), nn.Linear(post_dim, width))
+                for _ in range(self.num_layers)
+            ])
         self.adapters = nn.ModuleList([
             SpatialResidualAdapter(
                 self.encoder.feature_dim, opts.get("hidden_dim", 256), dim,
@@ -278,8 +291,12 @@ class CVRPM(nn.Module):
         grid = math.isqrt(patches)
         if grid * grid != patches:
             raise ValueError("CV-RPM expects a square spatial patch grid")
-        adapted = [adapter(observed[:, i].transpose(1, 2).reshape(b, width, grid, grid))
-                   for i, adapter in enumerate(self.adapters)]
+        adapted = []
+        for i, adapter in enumerate(self.adapters):
+            patches_i = observed[:, i]
+            if self.seg_patch_adapters is not None:
+                patches_i = self.seg_patch_adapters[i](patches_i)
+            adapted.append(adapter(patches_i.transpose(1, 2).reshape(b, width, grid, grid)))
         weights = self.layer_logits.softmax(dim=0)
         fused = sum(weight * features for weight, features in zip(weights, adapted))
         fused = self.context(fused)
@@ -384,12 +401,15 @@ class CVRPM(nn.Module):
         if task not in (None, "classification", "segmentation", "embedding"):
             raise ValueError(f"Unknown task: {task}")
         output = {}
+        # External adapters share a single frozen forward for both tasks. Legacy
+        # checkpoints still run their adapted stream before their native pass.
+        raw = self.encoder.forward_features(images, adapt=False) if self.seg_patch_adapters is not None else None
         if task != "classification":
-            # Preserve the segmentation adapter graph before the frozen pass.
-            output = self._segment(self.encoder(images))
+            output = self._segment(raw["patch_tokens"] if raw is not None else self.encoder(images))
         if task == "embedding" and not self.evidence_adaptation:
             return output
-        raw = self.encoder.forward_features(images, adapt=False)
+        if raw is None:
+            raw = self.encoder.forward_features(images, adapt=False)
         if self.evidence_adaptation and task != "classification":
             output["memory_embedding"] = self.pixel_memory_projector(output["embedding"], raw["patch_tokens"])
             output["descriptor_schema"] = self.memory_descriptor_schema("pixel")

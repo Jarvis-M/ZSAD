@@ -8,7 +8,7 @@ import pytest
 import torch
 
 import cvrpm.engine as engine
-from cvrpm.config import load_config, resolve_config
+from cvrpm.config import LEGACY_RECIPE, load_config, resolve_config
 from cvrpm.data import visa_split
 from cvrpm.memory import DualMemory
 from cvrpm.model import CVRPM
@@ -21,7 +21,7 @@ def adapter_config(tmp_path, *, enabled=True, epochs=2):
     adapter = {"enabled": enabled}
     if enabled:
         adapter.update(bottleneck_dim=8, layers=[0, 1], scale=.1, dropout=0., gradient_checkpointing=True)
-    config = load_config(overrides={
+    config = load_config(LEGACY_RECIPE, overrides={
         "data_root": str(data), "output_dir": str(tmp_path / "model"), "image_size": 32,
         "device": "cpu", "cpu_threads": 2,
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1], "adapter": adapter},

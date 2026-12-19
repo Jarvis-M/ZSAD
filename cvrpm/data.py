@@ -2,9 +2,11 @@
 
 VisA always uses the official two-class high-shot CSV, never ``meta.json``
 (the latter often describes the incompatible one-class split). Target datasets
-are read only for evaluation. Kvasir uses all paired images by explicit user
-request; every other target requires a test partition. VisA TRAIN remains available separately
-through :func:`visa_split` for optimization and source-memory construction.
+are read only for evaluation. Kvasir uses all paired images.
+CVC-ColonDB/CVC-ClinicDB prefer a real test partition and otherwise use
+all strictly paired images. Every other target still
+requires a test partition. VisA TRAIN remains available separately through
+:func:`visa_split` for optimization and source-memory construction.
 """
 from __future__ import annotations
 
@@ -25,6 +27,7 @@ IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"}
 NORMAL_NAMES = {"good", "ok", "normal", "healthy", "negative", "no", "non-anomaly", "non_anomaly"}
 ANOMALY_NAMES = {"defect", "anomaly", "abnormal", "anomalous", "positive", "yes", "tumor"}
 MASK_DIRECTORIES = {"ground_truth", "masks", "mask", "label", "labels", "annotations"}
+CVC_PAIRED_DATASETS = frozenset({"cvc-colondb", "cvc-clinicdb"})
 
 
 @dataclass(frozen=True)
@@ -233,16 +236,41 @@ def _test_layout(root: Path) -> list[Sample] | None:
     return samples if found else None
 
 
-def _paired_test_segmentation(test_root: Path, dataset: str, category: str, split: str = "test") -> list[Sample] | None:
-    """Read paired images/masks; only Kvasir is explicitly allowed to use all."""
+def _paired_test_segmentation(test_root: Path, dataset: str, category: str, split: str = "test",
+                              strict_names: bool = False) -> list[Sample] | None:
+    """Read paired images/masks without changing legacy matching by default.
+
+    The CVC-only strict option requires identical relative filenames, including
+    their extensions, and rejects missing, duplicate or unmatched annotations.
+    """
     image_root = _child(test_root, "images")
     mask_root = _child(test_root, "masks")
     if image_root is None or mask_root is None:
         return None
-    index = _mask_index(mask_root)
+    image_paths = _images(image_root)
+    if strict_names:
+        def by_relative_name(paths: list[Path], directory: Path) -> dict[str, Path]:
+            result = {}
+            for path in paths:
+                key = path.relative_to(directory).as_posix().casefold()
+                if key in result:
+                    raise ValueError(f"Duplicate CVC relative filename: {path}")
+                result[key] = path
+            return result
+
+        images_by_name = by_relative_name(image_paths, image_root)
+        masks_by_name = by_relative_name(_images(mask_root), mask_root)
+        if images_by_name.keys() != masks_by_name.keys():
+            missing = sorted(images_by_name.keys() - masks_by_name.keys())
+            unmatched = sorted(masks_by_name.keys() - images_by_name.keys())
+            raise ValueError(f"CVC requires strictly matching images/masks filenames; "
+                             f"missing masks={missing[:5]}, unmatched masks={unmatched[:5]}")
+    else:
+        index = _mask_index(mask_root)
     samples = []
-    for image in _images(image_root):
-        mask = _choose_mask(index, image)
+    for image in image_paths:
+        mask = (masks_by_name[image.relative_to(image_root).as_posix().casefold()] if strict_names
+                else _choose_mask(index, image))
         if mask is None:
             label = None
         else:
@@ -256,8 +284,14 @@ def _paired_test_segmentation(test_root: Path, dataset: str, category: str, spli
 def evaluation_split(samples: Sequence[Sample], dataset: str) -> str:
     """Validate the shared population policy without allowing general all/train fallback."""
     expected = "all" if dataset.lower() == "kvasir" else "test"
+    if dataset.lower() in CVC_PAIRED_DATASETS and samples:
+        splits = {sample.split.lower() for sample in samples}
+        if len(splits) != 1 or not splits.issubset({"test", "all"}):
+            raise ValueError("CVC evaluation requires a single declared test or all split")
+        expected = next(iter(splits))
     if any(sample.split.lower() != expected or sample.dataset.lower() != dataset.lower() for sample in samples):
-        raise ValueError("Evaluation accepts only declared test samples, except Kvasir all paired images")
+        raise ValueError("Evaluation accepts only declared test samples, except Kvasir all paired images "
+                         "and explicitly allowed CVC paired all images")
     return expected
 
 
@@ -319,13 +353,48 @@ def _metadata(root: Path) -> list[Sample] | None:
     return samples
 
 
+def _cvc_segmentation(root: Path) -> list[Sample]:
+    """Apply the explicit CVC-only paired-all exception after real test splits.
+
+    Unlike upstream placeholder/alternating image labels, every CVC image label
+    is derived from its actual annotation. An invalid explicit test partition
+    must fail rather than silently fall back to the entire dataset.
+    """
+    if root.name.lower() not in CVC_PAIRED_DATASETS:
+        raise ValueError("Paired-all CVC reader accepts only the explicit dataset whitelist")
+    test_root = _child(root, "test")
+    if test_root is not None:
+        samples = _paired_test_segmentation(test_root, root.name, root.name, strict_names=True)
+        if samples is None:
+            samples = _test_layout(root)
+    else:
+        samples = _metadata(root)
+    if samples is None:
+        samples = _paired_test_segmentation(root, root.name, root.name, "all", strict_names=True)
+    if samples is None:
+        raise ValueError("CVC requires an explicit paired test partition or root images/masks")
+    validated = []
+    for sample in samples:
+        if (sample.mask_path is None or
+                sample.path.name.casefold() != sample.mask_path.name.casefold()):
+            raise ValueError(f"CVC requires a same-name mask for every image: {sample.path}")
+        if set(part.lower() for part in sample.path.relative_to(root).parts[:-1]) & MASK_DIRECTORIES:
+            raise ValueError(f"CVC image path points into a mask directory: {sample.path}")
+        with Image.open(sample.mask_path) as annotation:
+            label = int(_binary_mask(np.asarray(annotation), sample.mask_path).any())
+        validated.append(Sample(sample.path, sample.mask_path, label, sample.category, root.name, sample.split))
+    return validated
+
+
 def discover_datasets(data_root: str | Path) -> dict[str, list[Sample]]:
     """Discover every dataset directory, evaluating only its explicit test partition.
 
     Test folders, official test labels or ``meta.json['test']`` are required.
     Missing/malformed test partitions emit a warning and an empty sample list.
-    Kvasir alone uses its entire paired images/masks directory, labeled ``all``.
-    There is no fallback to train, val or unsplit images for other datasets.
+    Kvasir uses its entire paired images/masks directory, labeled ``all``.
+    Only CVC-ColonDB/CVC-ClinicDB may additionally use strict paired ``all``
+    images when no explicit test partition exists. Existing dataset readers and
+    their populations remain unchanged; no other unsplit fallback is allowed.
     The source VisA split remains strict through :func:`visa_split` for training.
     """
     root = Path(data_root).resolve()
@@ -340,6 +409,8 @@ def discover_datasets(data_root: str | Path) -> dict[str, list[Sample]]:
                 samples = _paired_test_segmentation(directory, directory.name, directory.name, "all")
                 if samples is None:
                     raise ValueError("Kvasir requires paired images/masks for the explicit all-images evaluation")
+            elif directory.name.lower() in CVC_PAIRED_DATASETS:
+                samples = _cvc_segmentation(directory)
             else:
                 samples = None
                 for adapter in (_dagm, _test_layout, _metadata):

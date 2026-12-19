@@ -8,6 +8,10 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+POST_RECIPE = ROOT / "configs/v7_post.yaml"
+LEGACY_RECIPE = ROOT / "configs/v7_dense_10epochs.yaml"
+
+# Fallback values for partial historical recipes and legacy checkpoints.
 DEFAULTS = {
     "data_root": "data", "output_dir": "runs/cvrpm_v7_dense_10epochs", "image_size": 512,
     "seed": 42, "device": "auto", "num_workers": 0, "cpu_threads": 8,
@@ -20,6 +24,7 @@ DEFAULTS = {
               "task_decoupling": True, "image_adapter_dim": 64, "image_adapter_scale": .1,
               "image_mil_weight": .5, "native_seg_weight": .5, "dense_refinement": True,
               "detail_width": 32, "detail_max_delta": 2., "evidence_adaptation": False,
+              "post_seg_adapter_dim": 0,
               "prototype_count": 4, "mil_fractions": [.01, .05, .2, 1.],
               "native_memory_dim": 128, "relation_memory_dim": 64, "memory_projection_seed": 1729},
     "training": {"epochs": 10, "batch_size": 8, "learning_rate": .0002,
@@ -40,8 +45,8 @@ DEFAULTS = {
                "calibration_samples": 2048, "normal_max_coverage": .05, "anomaly_min_coverage": .5,
                "strategy": "routed", "route_topk": 2, "query_chunk_size": 256, "image_bank_size": 256, "crop_views": 1},
     "evaluation": {"batch_size": 8, "topk_fraction": .01, "fusion": "hybrid", "blend": .5,
-                   "image_memory_blend": .25,
-                   "pixel_bins": 65536, "max_fpr": .3, "save_maps": False, "ablations": False,
+                   "image_memory_blend": .25, "pixel_fusion": "transfer",
+                   "pixel_bins": 65536, "max_fpr": .3, "save_maps": False, "ablations": False, "exclude_visa": False,
                    "tile_inference": False, "tile_ratio": .625, "tile_blend": .5},
 }
 
@@ -58,9 +63,8 @@ def _merge(base, update):
 
 def load_config(path=None, overrides=None):
     config = copy.deepcopy(DEFAULTS)
-    if path:
-        with open(path, encoding="utf-8") as handle:
-            _merge(config, yaml.safe_load(handle) or {})
+    with open(POST_RECIPE if path is None else path, encoding="utf-8") as handle:
+        _merge(config, yaml.safe_load(handle) or {})
     if overrides:
         _merge(config, overrides)
     return resolve_config(config)
@@ -78,6 +82,22 @@ def resolve_config(config):
     config["model"].setdefault("task_decoupling", False)
     config["model"].setdefault("dense_refinement", False)
     config["model"].setdefault("evidence_adaptation", False)
+    # An untagged checkpoint keeps its original architecture and scoring.
+    post_dim = config["model"].setdefault("post_seg_adapter_dim", 0)
+    pixel_fusion = config["evaluation"].setdefault("pixel_fusion", "transfer")
+    if not isinstance(config["evaluation"].setdefault("exclude_visa", False), bool):
+        raise ValueError("evaluation.exclude_visa must be a boolean")
+    if config["evaluation"]["exclude_visa"] and not config["model"]["task_decoupling"]:
+        raise ValueError("evaluation.exclude_visa requires a decoupled model")
+    if isinstance(post_dim, bool) or not isinstance(post_dim, int) or post_dim < 0:
+        raise ValueError("model.post_seg_adapter_dim must be a nonnegative integer")
+    if pixel_fusion not in ("transfer", "direct"):
+        raise ValueError("evaluation.pixel_fusion must be transfer or direct")
+    if post_dim and adapter_defaults["enabled"]:
+        raise ValueError("Post-backbone patch adapters require backbone.adapter.enabled=false")
+    if (post_dim or pixel_fusion == "direct") and (
+            not config["model"]["dense_refinement"] or config["model"]["evidence_adaptation"]):
+        raise ValueError("Post-backbone patch adapters and direct fusion require dense V7")
     for key in ("prototype_count", "mil_fractions", "native_memory_dim", "relation_memory_dim", "memory_projection_seed"):
         config["model"].setdefault(key, copy.deepcopy(DEFAULTS["model"][key]))
     for key in ("loss_region_rank", "loss_normal_tail", "rank_margin", "rank_hard_fraction", "rank_positive_fraction", "rank_max_regions",

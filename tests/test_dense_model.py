@@ -5,13 +5,13 @@ import pytest
 import torch
 from torch.nn import functional as F
 
-from cvrpm.config import load_config, resolve_config
+from cvrpm.config import LEGACY_RECIPE, load_config, resolve_config
 from cvrpm.model import CVRPM
 from cvrpm.refinement import boundary_focal_loss
 
 
 def config(dense=True):
-    return load_config(overrides={
+    return load_config(LEGACY_RECIPE, overrides={
         "image_size": 32, "device": "cpu", "cpu_threads": 2,
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1],
                      "adapter": {"enabled": True, "bottleneck_dim": 4}},

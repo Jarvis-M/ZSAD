@@ -12,7 +12,7 @@ from torch import nn
 
 from cvrpm import decoupled_engine as decoupled
 from cvrpm import engine as legacy
-from cvrpm.config import load_config
+from cvrpm.config import LEGACY_RECIPE, load_config
 from cvrpm.data import visa_split
 from cvrpm.smoke import make_fixture
 
@@ -20,7 +20,7 @@ from cvrpm.smoke import make_fixture
 def dense_config(tmp_path):
     data = tmp_path / "data"
     make_fixture(data)
-    return load_config(overrides={
+    return load_config(LEGACY_RECIPE, overrides={
         "data_root": str(data), "output_dir": str(tmp_path / "model"), "image_size": 32,
         "device": "cpu", "cpu_threads": 2,
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1],

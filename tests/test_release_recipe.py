@@ -7,14 +7,20 @@ from cvrpm.engine import model_version
 from cvrpm.model import CVRPM, CosineAnomalyHead
 
 
-@pytest.mark.parametrize("recipe", [None, ROOT / "configs/default.yaml"])
-def test_release_recipe_builds_v7_and_uses_ten_total_epochs(recipe):
+@pytest.mark.parametrize("recipe", [None, ROOT / "configs/default.yaml", ROOT / "configs/v7_post.yaml"])
+def test_release_recipe_builds_v7_post_for_twenty_epochs(recipe):
     current = load_config(recipe)
     assert model_version(current) == "cvrpm_v7"
-    assert current["training"]["epochs"] == 10
+    assert current == load_config()
+    assert current["training"]["epochs"] == 20
     assert current["backbone"]["arch"] == "vitl16"
     assert current["image_size"] == 512
-    assert current["training"]["batch_size"] == 8
+    assert current["training"]["batch_size"] == 24
+    assert current["backbone"]["adapter"]["enabled"] is False
+    assert current["model"]["post_seg_adapter_dim"] == 64
+    assert current["evaluation"]["pixel_fusion"] == "direct"
+    assert current["evaluation"]["exclude_visa"] is True
+    assert current["evaluation"]["fusion"] == "hybrid"
 
     # Exercise the configured architecture without redistributing Large weights.
     config = load_config(recipe, overrides={
@@ -30,6 +36,8 @@ def test_release_recipe_builds_v7_and_uses_ten_total_epochs(recipe):
         model = CVRPM(config)
 
     assert model_version(model) == "cvrpm_v7"
+    assert len(model.seg_patch_adapters) == len(model.image_adapters) == 2
+    assert len(model.encoder.task_adapters) == 0
     assert isinstance(model.image_heads[0], CosineAnomalyHead)
     assert model.image_heads[0].prototypes.shape[0] == 2
     assert hasattr(model, "detail_decoder")

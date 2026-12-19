@@ -60,7 +60,7 @@ def build_optimizer(model, options):
     for name, parameter in model.named_parameters():
         if not parameter.requires_grad:
             continue
-        if name.startswith(("encoder.task_adapters.", "image_adapters.")):
+        if name.startswith(("encoder.task_adapters.", "image_adapters.", "seg_patch_adapters.")):
             adapters.append(parameter)
         elif name.startswith("encoder."):
             raise ValueError(f"Original DINOv3 base weights must remain frozen; found trainable {name}")
@@ -551,7 +551,7 @@ def evaluate_checkpoint(path, overrides=None):
     # head-only default. An explicit override remains available for comparisons.
     config["evaluation"]["fusion"] = "memory"
     for key, value in (overrides or {}).items():
-        if key == "evaluation":
+        if key in ("evaluation", "backbone"):
             config[key].update(value)
         else:
             config[key] = value
@@ -567,7 +567,8 @@ def evaluate_checkpoint(path, overrides=None):
         "selection_fusion": checkpoint.get("selection_fusion", checkpoint["config"]["evaluation"]["fusion"]),
         "evaluation_fusion": config["evaluation"]["fusion"],
         "selection_protocol": checkpoint.get("selection_protocol", "category_macro_v1"),
-        "evaluation_protocol": EVALUATION_PROTOCOL, "split": "test_except_kvasir_all", "aggregation": "dataset",
+        "evaluation_protocol": EVALUATION_PROTOCOL,
+        "split": "test_with_kvasir_all_and_cvc_paired_fallback", "aggregation": "dataset",
         "model_version": checkpoint["model_version"],
     })
     model = CVRPM(config).to(device)

@@ -7,21 +7,25 @@ from pathlib import Path
 
 
 def main():
-    parser = argparse.ArgumentParser(description="CV-RPM: train on VisA, select best weights, test every dataset")
+    parser = argparse.ArgumentParser(description="CV-RPM V7 Post — train on VisA and evaluate external datasets")
     commands = parser.add_subparsers(dest="command", required=True)
-    training = commands.add_parser("train", help="Joint single-stage training, then automatically evaluate all datasets")
-    training.add_argument("--config", default="configs/default.yaml")
+    training = commands.add_parser("train", help="Joint single-stage training, then automatically evaluate target datasets")
+    training.add_argument("--config", default=str(Path(__file__).resolve().parent / "configs/v7_post.yaml"))
     training.add_argument("--data-root")
     training.add_argument("--output")
     training.add_argument("--device")
-    training.add_argument("--epochs", type=int, help="Total joint-training epochs (default v7 recipe: 10)")
+    training.add_argument("--epochs", type=int, help="Total joint-training epochs (V7 Post default 20)")
     training.add_argument("--resume", help="Resume the v7 training run from its last.pt checkpoint")
     training.add_argument("--skip-test", action="store_true", help="Finalize best checkpoint without external evaluation")
     evaluation = commands.add_parser("evaluate", help="Evaluate weights with their matching source-training memories")
-    evaluation.add_argument("--checkpoint", default="runs/cvrpm_v7_dense_10epochs/best.pt")
+    evaluation.add_argument("--checkpoint", default="runs/cvrpm_v7_post_20epochs/best.pt")
     evaluation.add_argument("--data-root")
     evaluation.add_argument("--output")
     evaluation.add_argument("--device")
+    evaluation.add_argument("--backbone-repo", help="Local DINOv3 checkout if the checkpoint moved")
+    evaluation.add_argument("--backbone-weights", help="Local DINOv3 weights if the checkpoint moved")
+    evaluation.add_argument("--exclude-visa", action=argparse.BooleanOptionalAction, default=True,
+                            help="Omit VisA from external evaluation (default)")
     evaluation.add_argument("--save-maps", action="store_true")
     evaluation.add_argument("--fusion", choices=["head", "memory", "hybrid"], help="Use checkpoint scoring by default")
     evaluation.add_argument("--ablations", action="store_true", help="Also evaluate head, memory, and hybrid on the same selected weights")
@@ -29,7 +33,7 @@ def main():
     checking.add_argument("--data-root", default="data")
     checking.add_argument("--output", default="runs/data_audit.json")
     small = commands.add_parser("smoke", help="Run a tiny complete training/evaluation verification on generated fixtures")
-    small.add_argument("--output", default="runs/smoke_v7_dense_10epochs")
+    small.add_argument("--output", default="runs/smoke_v7_post")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if args.command == "train":
@@ -43,7 +47,10 @@ def main():
     elif args.command == "evaluate":
         from cvrpm.engine import evaluate_checkpoint
         overrides = {key: value for key, value in [("data_root", args.data_root), ("output_dir", args.output), ("device", args.device)] if value is not None}
-        overrides["evaluation"] = {}
+        overrides["evaluation"] = {"exclude_visa": args.exclude_visa}
+        paths = {"repo": args.backbone_repo, "weights": args.backbone_weights}
+        if any(paths.values()):
+            overrides["backbone"] = {k: v for k, v in paths.items() if v}
         if args.save_maps:
             overrides["evaluation"]["save_maps"] = True
         if args.ablations:

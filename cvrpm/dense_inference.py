@@ -1,8 +1,7 @@
 """Dense segmentation scoring without changing the independent image branch.
 
-Memory evidence lives on the encoder patch grid. It corrects a fine-resolution
-head through the remaining score interval, rather than replacing the refiner
-by interpolated patch scores. The v8 path adds an explicit retrieval schema.
+Direct fusion mixes independently retrieved memory scores with the fine head.
+Old checkpoints retain their original interval-transfer rule.
 """
 from __future__ import annotations
 
@@ -83,12 +82,37 @@ def transfer_correction(fine_scores, coarse_scores, delta):
     return _probability(torch.where(delta >= 0, upward, downward), "dense corrected scores")
 
 
+def _direct_pixel_scores(result, memory, size, fusion, blend):
+    """Query on patches and combine independent scores at the output resolution."""
+    embedding = result.get("embedding")
+    if not isinstance(embedding, torch.Tensor) or embedding.ndim != 4 or not embedding.is_floating_point():
+        raise ValueError("Direct fusion requires a pixel embedding [B,D,H,W]")
+    # The unified memory API requires a head-shaped tensor. Its pure retrieval
+    # mode ignores those values. No coarse logits participate in this branch.
+    neutral = torch.full_like(embedding[:, :1], 0.5, dtype=torch.float32)
+    retrieved, support = memory.score(embedding, neutral, fusion="memory")
+    if retrieved.shape != neutral.shape or support.shape != neutral.shape:
+        raise ValueError("Retrieved scores and coverage must match the embedding grid")
+    retrieved = _probability(retrieved, "memory scores")
+    support = _probability(support, "memory coverage")
+    coverage = _probability(_upsample(support, size), "dense memory coverage")
+    if fusion == "memory":
+        return _probability(_upsample(retrieved, size), "dense memory scores"), coverage
+    fine = _score(_upsample(_logits(result, "logits"), size))
+    if fine.shape != coverage.shape:
+        raise ValueError("Fine logits and memory embeddings have different batch sizes")
+    # Weight before interpolation: unsupported patches cannot bleed into nearby
+    # scores. Zero support leaves the fine prediction exactly unchanged.
+    score = (1 - blend * coverage) * fine + blend * _upsample(support * retrieved, size)
+    return _probability(score, "direct pixel scores"), coverage
+
+
 @torch.no_grad()
 def pixel_scores(result, memory, config, fusion):
     """Return full-resolution pixel scores and coverage, both [B,1,H,W].
 
-    Pure memory is a refiner-independent ablation. Hybrid instead preserves the
-    fine head and transfers only the source-memory correction from coarse grid.
+    Pure memory is a refiner-independent ablation. Hybrid uses the checkpoint's
+    direct score fusion or the legacy correction transfer.
     No image-classification outputs are read or modified.
     """
     if not isinstance(result, Mapping):
@@ -101,6 +125,8 @@ def pixel_scores(result, memory, config, fusion):
         return fine, torch.zeros_like(fine)
     if memory is None:
         raise ValueError("Memory/hybrid dense inference requires a source-trained pixel memory")
+    if config["evaluation"].get("pixel_fusion", "transfer") == "direct":
+        return _direct_pixel_scores(result, memory, size, fusion, config["evaluation"]["blend"])
     coarse_logits = _logits(result, "coarse_logits")
     evidence = "memory_embedding" in result
     embedding = result.get("memory_embedding" if evidence else "embedding")

@@ -7,7 +7,7 @@ import pytest
 import torch
 from PIL import Image
 
-from cvrpm.data import ImageDataset, Sample, discover_datasets, visa_split
+from cvrpm.data import ImageDataset, Sample, discover_datasets, evaluation_split, visa_split
 
 
 def image(path, value=100):
@@ -239,3 +239,76 @@ def test_nested_non_test_folders_under_test_are_excluded(tmp_path):
     image(root / "test" / "validation" / "defect" / "2.png")
     samples = discover_datasets(tmp_path)["Dataset"]
     assert len(samples) == 1 and samples[0].path.name == "0.png"
+
+
+@pytest.mark.parametrize("name", ["CVC-ColonDB", "CVC-ClinicDB"])
+def test_cvc_all_pairs_use_actual_masks_for_image_labels(tmp_path, name):
+    root = tmp_path / name
+    image(root / "images" / "a.png")
+    image(root / "images" / "b.png")
+    mask(root / "masks" / "a.png", 0)
+    mask(root / "masks" / "b.png", 1)
+    samples = discover_datasets(tmp_path)[name]
+    assert len(samples) == 2
+    assert [sample.label for sample in samples] == [0, 1]
+    assert all(sample.path.parent.name == "images" and sample.pixel_valid for sample in samples)
+    assert evaluation_split(samples, name) == "all"
+
+
+@pytest.mark.parametrize("problem", ["missing", "different_name", "extra"])
+def test_cvc_all_requires_strict_one_to_one_same_name_masks(tmp_path, problem):
+    root = tmp_path / "CVC-ColonDB"
+    image(root / "images" / "a.png")
+    (root / "masks").mkdir()
+    if problem == "different_name":
+        mask(root / "masks" / "a_mask.png", 255)
+    if problem == "extra":
+        mask(root / "masks" / "a.png", 255)
+        mask(root / "masks" / "orphan.png", 255)
+    with pytest.warns(UserWarning, match="strictly matching images/masks"):
+        assert discover_datasets(tmp_path)[root.name] == []
+
+
+@pytest.mark.parametrize("name", ["CVC-ColonDB", "CVC-ClinicDB"])
+def test_cvc_explicit_test_pairs_take_priority_over_all_images(tmp_path, name):
+    root = tmp_path / name
+    image(root / "images" / "unused.png")
+    mask(root / "masks" / "unused.png", 255)
+    image(root / "test" / "images" / "selected.png")
+    mask(root / "test" / "masks" / "selected.png", 255)
+    samples = discover_datasets(tmp_path)[name]
+    assert len(samples) == 1 and samples[0].path.name == "selected.png"
+    assert evaluation_split(samples, name) == "test"
+
+
+@pytest.mark.parametrize("name", ["CVC-ColonDB", "CVC-ClinicDB"])
+def test_cvc_metadata_test_takes_priority_and_does_not_override_mask_labels(tmp_path, name):
+    root = tmp_path / name
+    image(root / "images" / "unused.png")
+    mask(root / "masks" / "unused.png", 0)
+    image(root / "images" / "selected.png")
+    mask(root / "masks" / "selected.png", 255)
+    (root / "meta.json").write_text(json.dumps({"test": {"colon": [{
+        "img_path": "images/selected.png", "mask_path": "masks/selected.png", "anomaly": 0,
+    }]}}))
+    samples = discover_datasets(tmp_path)[name]
+    assert len(samples) == 1 and samples[0].path.name == "selected.png"
+    assert samples[0].label == 1 and evaluation_split(samples, name) == "test"
+
+
+def test_cvc_invalid_explicit_test_does_not_fall_back_to_all(tmp_path):
+    root = tmp_path / "CVC-ClinicDB"
+    image(root / "images" / "complete.png")
+    mask(root / "masks" / "complete.png", 255)
+    image(root / "test" / "images" / "missing.png")
+    (root / "test" / "masks").mkdir()
+    with pytest.warns(UserWarning, match="strictly matching images/masks"):
+        assert discover_datasets(tmp_path)[root.name] == []
+
+
+@pytest.mark.parametrize("splits", [("test", "all"), ("train",), ("val",)])
+def test_cvc_rejects_mixed_or_training_evaluation_splits(tmp_path, splits):
+    samples = [Sample(tmp_path / f"{index}.png", None, None, "colon", "CVC-ColonDB", split)
+               for index, split in enumerate(splits)]
+    with pytest.raises(ValueError, match="single declared test or all"):
+        evaluation_split(samples, "CVC-ColonDB")

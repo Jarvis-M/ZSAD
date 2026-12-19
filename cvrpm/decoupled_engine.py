@@ -317,6 +317,9 @@ def evaluate_samples(model, memories, samples, config, device, dataset, save_dir
 
 def evaluate_all(model, memories, config, device, output):
     datasets = discover_datasets(Path(config["data_root"]))
+    # This filter applies only to final evaluation, never to source selection.
+    if config["evaluation"].get("exclude_visa", False):
+        datasets = {name: samples for name, samples in datasets.items() if name.casefold() != "visa"}
     modes = [config["evaluation"]["fusion"]]
     if config["evaluation"]["ablations"]:
         modes.extend(mode for mode in ("head", "memory", "hybrid") if mode not in modes)
@@ -326,7 +329,7 @@ def evaluate_all(model, memories, config, device, output):
         for name, samples in datasets.items():
             try:
                 if not samples:
-                    raise ValueError("No usable test partition found (Kvasir alone allows all paired images)")
+                    raise ValueError("No usable evaluation partition found")
                 results[name] = evaluate_samples(model, memories, samples, config, device, name,
                                                 output / "maps" if mode == modes[0] else None, mode)
             except (OSError, ValueError) as error:
@@ -356,7 +359,7 @@ def _validate_resume(checkpoint, config, signature, validation_signature):
     if checkpoint["model_version"] != legacy.model_version(config):
         raise ValueError("Resume model version differs; cross-version training is not supported")
     if checkpoint.get("checkpoint_role") != "last" or checkpoint.get("stage") != "joint":
-        raise ValueError("v6 resume accepts only last.pt. A combined best.pt contains two selected epochs and has no coherent optimizer state.")
+        raise ValueError("Resume accepts only last.pt. The combined best.pt contains parameters selected across epochs.")
     if checkpoint.get("selection_protocol") != legacy.EVALUATION_PROTOCOL:
         raise ValueError("Resume source evaluation protocol differs")
     previous = resolve_config(checkpoint["config"])
@@ -370,7 +373,7 @@ def _validate_resume(checkpoint, config, signature, validation_signature):
         if previous["evaluation"][key] != config["evaluation"][key]:
             raise ValueError(f"Resume evaluation {key} differs")
     if _is_dense(config):
-        for key in ("tile_inference", "tile_ratio", "tile_blend"):
+        for key in ("tile_inference", "tile_ratio", "tile_blend", "pixel_fusion"):
             if previous["evaluation"][key] != config["evaluation"][key]:
                 raise ValueError(f"Resume evaluation {key} differs")
     if checkpoint.get("source_signature") != signature or checkpoint.get("validation_signature") != validation_signature:
@@ -541,10 +544,10 @@ def train_decoupled(config, resume=None, skip_test=False):
 def evaluate_decoupled_checkpoint(checkpoint, path, overrides=None):
     _validate_v6(checkpoint, "combined_best")
     if checkpoint.get("stage") != "final":
-        raise ValueError("v6 evaluation accepts only the finalized combined best.pt, not branch snapshots or last.pt")
+        raise ValueError("Evaluation requires the finalized combined best.pt")
     config = copy.deepcopy(checkpoint["config"])
     for key, value in (overrides or {}).items():
-        if key == "evaluation":
+        if key in ("evaluation", "backbone"):
             config[key].update(value)
         else:
             config[key] = value
@@ -563,7 +566,8 @@ def evaluate_decoupled_checkpoint(checkpoint, path, overrides=None):
         "selection_scores": checkpoint["selection_scores"], "selection_protocol": checkpoint["selection_protocol"],
         "evaluation_protocol": legacy.EVALUATION_PROTOCOL, "evaluation_fusion": config["evaluation"]["fusion"],
         "image_fusion": _image_fusion_label(config["evaluation"]["fusion"]),
-        "image_score_uses_segmentation_map": False, "split": "test_except_kvasir_all", "aggregation": "dataset",
+        "image_score_uses_segmentation_map": False, "split": "test_with_kvasir_all_and_cvc_paired_fallback",
+        "exclude_visa": config["evaluation"]["exclude_visa"], "aggregation": "dataset",
         **({"tile_protocol": _tile_protocol(config), "selection_tile_protocol": checkpoint.get("tile_protocol"),
             "evaluation_tile_protocol": _tile_protocol(config),
             "selection_metrics": checkpoint.get("selection_metrics")} if _is_dense(config) else {}),

@@ -56,12 +56,12 @@ def audit(data_root: str | Path, output: str | Path | None = None) -> dict:
         datasets = discover_datasets(root)
     report = {
         "generated_at_utc": datetime.now(timezone.utc).isoformat(), "data_root": str(root),
-        "evaluation_protocol": "dataset_test_v2", "split": "test_except_kvasir_all",
+        "evaluation_protocol": "dataset_test_v2", "split": "test_with_kvasir_all_and_cvc_paired_fallback",
         "audit_type": "file existence and annotation availability; no measured model metrics",
         "mask_contents_validated": False,
         "notes": [
-            "Only explicit test partitions are evaluated. Metadata test lists are valid explicit partitions.",
-            "Kvasir uses all paired images/masks by explicit request; no unsplit/train fallback for other datasets.",
+            "Use explicit test directories or test metadata when available.",
+            "Kvasir uses all pairs. CVC-ColonDB and CVC-ClinicDB use all matched pairs if no test split exists.",
             "Every dataset is evaluated as one combined test set; no per-category metrics or macro summaries.",
             "Known normal images have implicit zero masks; unannotated anomalies never do.",
             "I-AP is image average precision, not pixel AP. Positive-only image AP=1 is mathematically defined but degenerate.",
@@ -71,8 +71,9 @@ def audit(data_root: str | Path, output: str | Path | None = None) -> dict:
         "discovery_warnings": [str(item.message) for item in captured], "datasets": {},
     }
     for name, samples in datasets.items():
-        evaluation_split(samples, name)
+        split = evaluation_split(samples, name)
         summary = summarize(samples)
+        summary["split"] = split
         summary["status"] = "ready" if samples else "skipped"
         summary["file_checks"] = {
             "image_paths_checked": len(samples),
@@ -84,8 +85,8 @@ def audit(data_root: str | Path, output: str | Path | None = None) -> dict:
             summary["authoritative_source"] = "split_csv/2cls_highshot.csv: test only"
         elif name.lower() == "dagm":
             summary["authoritative_source"] = "Class*/Test/Label/Labels.txt"
-        elif name.lower() == "kvasir":
-            summary["authoritative_source"] = "all images/masks pairs, explicitly requested"
+        elif split == "all":
+            summary["authoritative_source"] = "all paired images and masks"
         else:
             summary["authoritative_source"] = "explicit test directories or metadata test partition"
         report["datasets"][name] = summary

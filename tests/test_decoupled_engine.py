@@ -12,7 +12,7 @@ from torch.nn import functional as F
 
 from cvrpm import decoupled_engine as decoupled
 from cvrpm import engine as legacy
-from cvrpm.config import load_config
+from cvrpm.config import LEGACY_RECIPE, load_config
 from cvrpm.data import visa_split
 from cvrpm.smoke import make_fixture
 
@@ -72,7 +72,7 @@ def read_checkpoint(path):
 def fixture_setup(tmp_path, monkeypatch):
     data = tmp_path / "data"
     make_fixture(data)
-    config = load_config(overrides={
+    config = load_config(LEGACY_RECIPE, overrides={
         "data_root": str(data), "output_dir": str(tmp_path / "model"), "image_size": 32,
         "device": "cpu", "cpu_threads": 2,
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1], "adapter": {"enabled": False}},
@@ -248,7 +248,7 @@ def test_last_resume_reproduces_full_training_and_selected_memories(fixture_setu
 def real_tiny_config(tmp_path):
     data = tmp_path / "real_interface_data"
     make_fixture(data)
-    return load_config(overrides={
+    return load_config(LEGACY_RECIPE, overrides={
         "data_root": str(data), "output_dir": str(tmp_path / "real_interface_model"), "image_size": 32,
         "device": "cpu", "cpu_threads": 2,
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1],

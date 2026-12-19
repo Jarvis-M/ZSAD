@@ -6,7 +6,7 @@ import json
 import pytest
 import torch
 
-from cvrpm.config import load_config
+from cvrpm.config import LEGACY_RECIPE, load_config
 from cvrpm.engine import (augment_pair, bounded_score, evaluate_checkpoint, evaluate_samples,
                           load_checkpoint, sampling_weights, train)
 from cvrpm.smoke import make_fixture
@@ -15,7 +15,7 @@ from cvrpm.smoke import make_fixture
 def tiny_config(tmp_path, epochs=2):
     data = tmp_path / "data"
     make_fixture(data)
-    return load_config(overrides={
+    return load_config(LEGACY_RECIPE, overrides={
         "data_root": str(data), "output_dir": str(tmp_path / "model"), "image_size": 32,
         "device": "cpu", "cpu_threads": 2,
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1], "adapter": {"enabled": False}},
@@ -88,8 +88,8 @@ def test_resume_new_output_retains_selected_weights(trained, tmp_path, name):
             assert torch.equal(value, final["heads"][key])
 
 
-def test_default_ten_epochs_and_actual_ten_epoch_loop(tmp_path):
-    defaults = load_config()
+def test_legacy_ten_epochs_and_actual_ten_epoch_loop(tmp_path):
+    defaults = load_config(LEGACY_RECIPE)
     assert defaults["training"]["epochs"] == 10
     assert defaults["evaluation"]["fusion"] == "hybrid"
     assert "reconstruction_epochs" not in defaults["training"]
@@ -113,7 +113,7 @@ def test_v3_resume_and_config_are_explicitly_rejected(tmp_path):
     with pytest.raises(ValueError, match="Old two-stage weights"):
         load_checkpoint(old)
     with pytest.raises(ValueError, match="Old two-stage configurations"):
-        load_config(overrides={"training": {"reconstruction_epochs": 10}})
+        load_config(LEGACY_RECIPE, overrides={"training": {"reconstruction_epochs": 10}})
 
 
 def test_resume_rejects_different_geometry(trained):

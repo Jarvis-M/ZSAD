@@ -4,12 +4,12 @@ import copy
 import pytest
 import torch
 
-from cvrpm.config import load_config, resolve_config
+from cvrpm.config import LEGACY_RECIPE, load_config, resolve_config
 from cvrpm.model import CVRPM
 
 
 def adapter_config():
-    return load_config(overrides={
+    return load_config(LEGACY_RECIPE, overrides={
         "image_size": 32, "device": "cpu",
         "backbone": {"arch": "tiny", "weights": "", "layers": [0, 1],
                      "adapter": {"enabled": True, "bottleneck_dim": 4}},
@@ -17,8 +17,8 @@ def adapter_config():
     })
 
 
-def test_default_adapter_and_legacy_checkpoint_config_are_distinct():
-    current = load_config()
+def test_internal_adapter_and_legacy_checkpoint_config_are_distinct():
+    current = load_config(LEGACY_RECIPE)
     assert current["backbone"]["adapter"]["enabled"]
     assert current["training"]["adapter_learning_rate"] < current["training"]["learning_rate"]
     legacy = copy.deepcopy(current)
@@ -38,7 +38,7 @@ def test_default_adapter_and_legacy_checkpoint_config_are_distinct():
 ])
 def test_invalid_adapter_configuration_fails_before_training(change):
     with pytest.raises(ValueError, match="adapter"):
-        load_config(overrides={"backbone": {"adapter": change}})
+        load_config(LEGACY_RECIPE, overrides={"backbone": {"adapter": change}})
 
 
 def test_adapter_state_roundtrip_keeps_base_out_and_missing_adapter_fails():
