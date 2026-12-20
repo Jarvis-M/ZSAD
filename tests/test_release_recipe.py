@@ -18,6 +18,9 @@ def test_release_recipe_builds_v7_post_for_twenty_epochs(recipe):
     assert current["training"]["batch_size"] == 24
     assert current["backbone"]["adapter"]["enabled"] is False
     assert current["model"]["post_seg_adapter_dim"] == 64
+    assert current["model"]["learn_layer_weights"] is False
+    assert current["model"]["use_multiscale_context"] is False
+    assert current["output_dir"] == str(ROOT / "runs/cvrpm_v7_post_no_mlf_20epochs")
     assert current["evaluation"]["pixel_fusion"] == "direct"
     assert current["evaluation"]["exclude_visa"] is True
     assert current["evaluation"]["fusion"] == "hybrid"
@@ -41,6 +44,9 @@ def test_release_recipe_builds_v7_post_for_twenty_epochs(recipe):
     assert isinstance(model.image_heads[0], CosineAnomalyHead)
     assert model.image_heads[0].prototypes.shape[0] == 2
     assert hasattr(model, "detail_decoder")
+    assert isinstance(model.context, torch.nn.Identity)
+    assert not {"layer_logits", "image_layer_logits", "uniform_layer_weights"} & model.state_dict().keys()
+    assert not any(k.startswith("context.") for k in model.state_dict())
     assert not hasattr(model, "image_evidence")
     assert not hasattr(model, "pixel_memory_projector")
 
@@ -48,6 +54,8 @@ def test_release_recipe_builds_v7_post_for_twenty_epochs(recipe):
     masks = torch.zeros(4, 1, 32, 32)
     masks[2:, :, :16, :16] = 1
     output = model(images)
+    torch.testing.assert_close(output["layer_weights"], torch.full((2,), 0.5))
+    torch.testing.assert_close(output["image_logits"], output["image_layer_logits"].mean(1))
     assert output["image_embedding"].shape == (4, model.encoder.feature_dim)
     assert output["embedding"].shape == (4, 16, 2, 2)
     assert output["logits"].shape[-2:] == (8, 8)

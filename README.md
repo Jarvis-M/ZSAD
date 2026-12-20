@@ -1,8 +1,8 @@
-# CV-RPM V7 Post
+# CV-RPM V7 Post（无 MLF）
 
 CV-RPM 使用冻结的 **DINOv3-Large ViT-L/16** 做跨数据集图像异常检测与像素定位。模型在 VisA 上进行单阶段监督训练，在外部目标数据集上进行零样本评测。目标域图片和标签不参与训练、建库或选权。
 
-默认使用 [V7 Post 配置](configs/v7_post.yaml)，输入为 **512 × 512**，训练批大小为 **24**，训练 **20 轮**，随机种子为 **42**。训练完成后自动评测外部数据集。
+默认使用 [V7 Post 配置](configs/v7_post.yaml)。分类和分割都采用四层固定等权平均，保留图像库和像素库。输入为 **512 × 512**，训练批大小为 **24**，训练 **20 轮**，随机种子为 **42**。训练完成后自动评测外部数据集。
 
 ## 快速开始
 
@@ -48,7 +48,7 @@ python run.py train --config configs/v7_post.yaml --device cuda
 
 省略 `--config` 时同样使用 V7 Post。`configs/default.yaml` 保留相同配置供旧命令使用。若需复现之前的内部 Adapter 版本，请显式传入 [V7 的 10 轮配置](configs/v7_dense_10epochs.yaml)。
 
-默认输出到 `runs/cvrpm_v7_post_20epochs/`。可用 `--output` 为新实验指定独立目录。添加 `--skip-test` 可以跳过训练后的自动评测。
+默认输出到 `runs/cvrpm_v7_post_no_mlf_20epochs/`，与旧版输出分开。可用 `--output` 为新实验指定独立目录。添加 `--skip-test` 可以跳过训练后的自动评测。
 
 | 文件 | 内容 |
 | --- | --- |
@@ -62,23 +62,26 @@ python run.py train --config configs/v7_post.yaml --device cuda
 两个分支可以来自不同轮次。冻结的 DINOv3-Large 主干权重始终单独加载。续训使用 `last.pt`，配置中的轮数表示总轮数。
 
 ```bash
-python run.py train --device cuda --resume runs/cvrpm_v7_post_20epochs/last.pt
+python run.py train --device cuda --resume runs/cvrpm_v7_post_no_mlf_20epochs/last.pt
 ```
 
 使用组合权重重新评测。若更换机器，可通过 `--backbone-repo` 和 `--backbone-weights` 指定本地主干路径。
 
 ```bash
-python run.py evaluate --checkpoint runs/cvrpm_v7_post_20epochs/best.pt --device cuda --data-root data --output runs/post_eval --backbone-repo DINOv3 --backbone-weights pretrained/DINOv3-Large
+python run.py evaluate --checkpoint runs/cvrpm_v7_post_no_mlf_20epochs/best.pt --device cuda --data-root data --output runs/post_no_mlf_eval --backbone-repo DINOv3 --backbone-weights pretrained/DINOv3-Large
 ```
 
 默认只输出指标。添加 `--save-maps` 可保存异常图数组，`--ablations` 可对同一份权重额外比较 `head`、`memory` 和 `hybrid` 三种推理方式。只加载来源可信的训练权重。
+
+旧版 V7 Post 权重仍可通过 `--checkpoint` 显式指定，评测时按权重中保存的原结构加载。移除 MLF 后需从预训练主干重新训练，不能用旧版 `last.pt` 续训新结构。
 
 ## 模型结构
 
 主干导出第 6、12、18、24 个 Transformer block 的特征，配置中的零起始索引为 `[5, 11, 17, 23]`。两个分支共享冻结主干的前向结果，各自训练专用参数。
 
-- **图像分类**使用带残差的分类 Adapter，融合 CLS 头和 patch 级 MIL 头的输出，再按层加权得到图像分数。图像库只检索分类分支的全局描述符。
-- **像素定位**在主干输出之后，分别对四层 patch token 应用 `LayerNorm → Linear → GELU → Linear`。该 Adapter 无跳连。后续的空间残差适配器和多尺度上下文模块保留残差。Sobel 引导的细化解码器结合 RGB、边缘和分割特征生成精细分数。
+- **图像分类**使用带残差的分类 Adapter，在每层融合 CLS 头和 patch 级 MIL 头的输出，再对四层的分类 logits 取平均。图像库的查询向量由各层归一化的 CLS 描述符等权平均后再次归一化得到。
+- **像素定位**在主干输出之后，分别对四层 patch token 应用无跳连的 `LayerNorm → Linear → GELU → Linear`。对空间残差适配器（SRA）的四层输出取平均，直接送入余弦分类头，归一化后的特征用于像素检索。保留原生 patch 预测头和 Sobel 引导的细化解码器。
+- **层间聚合**由 `learn_layer_weights: false` 固定为等权平均，四层各占 0.25。`use_multiscale_context: false` 去掉分割端的多尺度上下文卷积和对应跳连。两侧均无可学习的跨层权重。
 - **检索融合**只用 VisA TRAIN 特征建立图像库和像素库。两个库各有正常与异常原型。默认采用 `hybrid`，图像与像素检索的融合系数分别为 0.25 和 0.5。`pixel_fusion: direct` 在输出分辨率上按检索支持度直接融合像素库分数与精细分数。无检索支持的区域保留任务头分数。
 
 ## 外部评测协议

@@ -18,7 +18,7 @@ def main():
     training.add_argument("--resume", help="Resume the v7 training run from its last.pt checkpoint")
     training.add_argument("--skip-test", action="store_true", help="Finalize best checkpoint without external evaluation")
     evaluation = commands.add_parser("evaluate", help="Evaluate weights with their matching source-training memories")
-    evaluation.add_argument("--checkpoint", default="runs/cvrpm_v7_post_20epochs/best.pt")
+    evaluation.add_argument("--checkpoint", default="runs/cvrpm_v7_post_no_mlf_20epochs/best.pt")
     evaluation.add_argument("--data-root")
     evaluation.add_argument("--output")
     evaluation.add_argument("--device")

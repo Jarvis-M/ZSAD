@@ -243,7 +243,13 @@ class CVRPM(nn.Module):
                 opts.get("use_instance_norm", True), opts.get("use_local_residual", True),
             ) for _ in range(self.num_layers)
         ])
-        self.layer_logits = nn.Parameter(torch.zeros(self.num_layers))
+        # Legacy checkpoints have independent learned scales. V7 Post uses the
+        # same arithmetic mean for predictions and retrieval descriptors.
+        learned = opts.get("learn_layer_weights", True)
+        self.layer_logits = nn.Parameter(torch.zeros(self.num_layers)) if learned else None
+        if not learned:
+            self.register_buffer("uniform_layer_weights", torch.full(
+                (self.num_layers,), 1.0 / self.num_layers), persistent=False)
         self.context = (MultiScaleContext(dim, opts.get("context_dilations", [1, 2, 4]), opts.get("dropout", .1))
                         if opts.get("use_multiscale_context", True) else nn.Identity())
         temperature = opts.get("cosine_temperature", .1)
@@ -267,7 +273,7 @@ class CVRPM(nn.Module):
                     return CosineAnomalyHead(width, temperature)
             self.image_heads = nn.ModuleList([image_head() for _ in range(self.num_layers)])
             self.image_mil_heads = nn.ModuleList([image_head() for _ in range(self.num_layers)])
-            self.image_layer_logits = nn.Parameter(torch.zeros(self.num_layers))
+            self.image_layer_logits = nn.Parameter(torch.zeros(self.num_layers)) if learned else None
             self.native_seg_heads = nn.ModuleList([CosineAnomalyHead(width, temperature) for _ in range(self.num_layers)])
         if self.dense_refinement:
             # Adding the detail branch must not shift initialization or dropout
@@ -286,6 +292,9 @@ class CVRPM(nn.Module):
         # but its inserted token adapters must follow the task's training mode.
         return self
 
+    def _layer_weights(self, logits):
+        return self.uniform_layer_weights if logits is None else logits.softmax(dim=0)
+
     def _segment(self, observed):
         b, layers, patches, width = observed.shape
         grid = math.isqrt(patches)
@@ -297,7 +306,7 @@ class CVRPM(nn.Module):
             if self.seg_patch_adapters is not None:
                 patches_i = self.seg_patch_adapters[i](patches_i)
             adapted.append(adapter(patches_i.transpose(1, 2).reshape(b, width, grid, grid)))
-        weights = self.layer_logits.softmax(dim=0)
+        weights = self._layer_weights(self.layer_logits)
         fused = sum(weight * features for weight, features in zip(weights, adapted))
         fused = self.context(fused)
         output = {"logits": self.head(fused),
@@ -334,7 +343,7 @@ class CVRPM(nn.Module):
             descriptors.append(F.normalize(cls.float(), dim=-1, eps=1e-6))
             anchors.append(adapter.last_regularization)
         global_logits, mil_logits = torch.stack(global_logits, 1), torch.stack(mil_logits, 1)
-        weights = self.image_layer_logits.softmax(0)
+        weights = self._layer_weights(self.image_layer_logits)
         mix = self.config["model"].get("image_mil_weight", .5)
         per_layer = (1 - mix) * global_logits + mix * mil_logits
         descriptor = sum(weight * value for weight, value in zip(weights, descriptors))
@@ -368,7 +377,7 @@ class CVRPM(nn.Module):
             descriptors.append(evidence["descriptor"])
             gates.append(evidence["weights"])
             anchors.append(adapter.last_regularization)
-        weights = self.image_layer_logits.softmax(0)
+        weights = self._layer_weights(self.image_layer_logits)
         per_layer = torch.stack(logits, 1)
         descriptor = sum(weight * value for weight, value in zip(weights, descriptors))
         diversity = torch.stack([head.diversity_loss() for head in [*self.image_heads, *self.image_mil_heads]]).mean()

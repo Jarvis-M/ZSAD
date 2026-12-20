@@ -1,6 +1,6 @@
-# CV-RPM v7: non-residual patch MLPs after DINO and direct pixel fusion, 20 epochs.
+# V7 Post: fixed mean over the four DINOv3 layers in both tasks, dual retrieval.
 data_root: data
-output_dir: runs/cvrpm_v7_post_20epochs
+output_dir: runs/cvrpm_v7_post_no_mlf_20epochs
 image_size: 512
 seed: 42
 device: auto
@@ -27,12 +27,12 @@ model:
   hidden_dim: 256
   projection_dim: 256
   dropout: 0.1
-  context_dilations: [1, 2, 4]
+  learn_layer_weights: false
   cosine_temperature: 0.1
   norm_eps: 0.01
   use_instance_norm: true
   use_local_residual: true
-  use_multiscale_context: true
+  use_multiscale_context: false
 training:
   epochs: 20
   batch_size: 24

@@ -24,7 +24,7 @@ DEFAULTS = {
               "task_decoupling": True, "image_adapter_dim": 64, "image_adapter_scale": .1,
               "image_mil_weight": .5, "native_seg_weight": .5, "dense_refinement": True,
               "detail_width": 32, "detail_max_delta": 2., "evidence_adaptation": False,
-              "post_seg_adapter_dim": 0,
+              "post_seg_adapter_dim": 0, "learn_layer_weights": True,
               "prototype_count": 4, "mil_fractions": [.01, .05, .2, 1.],
               "native_memory_dim": 128, "relation_memory_dim": 64, "memory_projection_seed": 1729},
     "training": {"epochs": 10, "batch_size": 8, "learning_rate": .0002,
@@ -83,6 +83,9 @@ def resolve_config(config):
     config["model"].setdefault("dense_refinement", False)
     config["model"].setdefault("evidence_adaptation", False)
     # An untagged checkpoint keeps its original architecture and scoring.
+    for key in ("learn_layer_weights", "use_multiscale_context"):
+        if not isinstance(config["model"].setdefault(key, True), bool):
+            raise ValueError(f"model.{key} must be a boolean")
     post_dim = config["model"].setdefault("post_seg_adapter_dim", 0)
     pixel_fusion = config["evaluation"].setdefault("pixel_fusion", "transfer")
     if not isinstance(config["evaluation"].setdefault("exclude_visa", False), bool):

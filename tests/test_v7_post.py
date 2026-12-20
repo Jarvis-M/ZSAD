@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from cvrpm import dense_inference as dense
 from cvrpm import engine
-from cvrpm.config import ROOT, load_config
+from cvrpm.config import ROOT, load_config, resolve_config
 from cvrpm.model import CVRPM
 from cvrpm.smoke import make_fixture
 
@@ -34,7 +34,7 @@ class TestV7Post(unittest.TestCase):
         torch.manual_seed(27)
 
     @torch.no_grad()
-    def test_patch_mlp_no_skip_and_mlf_skip(self):
+    def test_patch_mlp_no_skip_and_independent_classification(self):
         cfg = tiny()
         model = CVRPM(cfg).eval()
         self.assertEqual(len(model.encoder.task_adapters), 0)
@@ -47,23 +47,48 @@ class TestV7Post(unittest.TestCase):
             self.assertEqual([type(m) for m in module], [nn.LayerNorm, nn.Linear, nn.GELU, nn.Linear])
             module[-1].weight.zero_()
             module[-1].bias.zero_()
-        inputs, spatial, ctx = [], [], []
+        inputs = []
         for module in model.adapters:
             module.register_forward_pre_hook(lambda m, x: inputs.append(x[0]))
-            module.register_forward_hook(lambda m, x, y: spatial.append(y))
-        model.context.register_forward_hook(lambda m, x, y: ctx.append((x[0], y)))
-        model.context.context_scale.zero_()
         after = model(images)
         self.assertEqual(len(inputs), 2)
         self.assertTrue(all(torch.count_nonzero(t).item() == 0 for t in inputs))
-        # A zero context branch must reproduce the MLF output including its identity skip.
-        mlf = sum(w * f for w, f in zip(model.layer_logits.softmax(0), spatial))
-        self.assertTrue(torch.equal(ctx[0][0], mlf))
-        self.assertTrue(torch.equal(ctx[0][1], mlf))
         self.assertTrue(torch.equal(after["image_logits"], before["image_logits"]))
         self.assertTrue(torch.equal(after["image_embedding"], before["image_embedding"]))
         self.assertTrue(torch.equal(after["embedding"], model(images, task="embedding")["embedding"]))
         self.assertTrue(torch.equal(after["logits"], model(images, task="segmentation")["logits"]))
+
+    @torch.no_grad()
+    def test_four_layer_means_for_scores_and_both_memory_descriptors(self):
+        cfg = tiny()
+        cfg["backbone"].update(depth=4, layers=[0, 1, 2, 3])
+        model = CVRPM(cfg).eval()
+        self.assertIsInstance(model.context, nn.Identity)
+        for key in ("layer_logits", "image_layer_logits"):
+            self.assertNotIn(key, dict(model.named_parameters()))
+            self.assertNotIn(key, model.state_dict())
+        spatial, cls = [], []
+        for module in model.adapters:
+            module.register_forward_hook(lambda m, x, y: spatial.append(y))
+        for module in model.image_adapters:
+            module.register_forward_hook(lambda m, x, y: cls.append(F.normalize(y[:, 0], dim=1)))
+        out = model(torch.randn(2, 3, 32, 32))
+        torch.testing.assert_close(out["layer_weights"], torch.full((4,), .25))
+        torch.testing.assert_close(out["embedding"], F.normalize(torch.stack(spatial).mean(0), dim=1))
+        torch.testing.assert_close(out["image_embedding"], F.normalize(torch.stack(cls).mean(0), dim=1))
+        torch.testing.assert_close(out["image_logits"], out["image_layer_logits"].mean(1))
+
+    def test_legacy_post_checkpoint_preserves_learned_layer_weights(self):
+        cfg = tiny()
+        cfg["model"].pop("learn_layer_weights")
+        cfg["model"]["use_multiscale_context"] = True
+        legacy = CVRPM(resolve_config(cfg))
+        heads = legacy.head_state_dict()
+        self.assertIn("layer_logits", heads)
+        self.assertIn("image_layer_logits", heads)
+        self.assertIn("context.context_scale", heads)
+        with self.assertRaisesRegex(ValueError, "Incompatible"):
+            CVRPM(tiny()).load_head_state_dict(heads)
 
     def test_gradients_optimizer_and_snapshots(self):
         cfg = tiny()
@@ -117,6 +142,9 @@ class TestV7Post(unittest.TestCase):
             best = engine.train(cfg, skip_test=True)
             ck = engine.load_checkpoint(best)
             self.assertEqual(ck["config"]["evaluation"]["pixel_fusion"], "direct")
+            self.assertFalse(ck["config"]["model"]["learn_layer_weights"])
+            self.assertFalse({"layer_logits", "image_layer_logits"} & ck["heads"].keys())
+            self.assertFalse(any(k.startswith("context.") for k in ck["heads"]))
             self.assertIn("seg_patch_adapters.0.1.weight", ck["heads"])
             self.assertIn("seg_patch_adapters.1.3.weight", ck["heads"])
             self.assertFalse(any(k.startswith("encoder.") for k in ck["heads"]))
@@ -130,6 +158,9 @@ class TestV7Post(unittest.TestCase):
             self.assertEqual(ck["selected_epochs"], {"classification": 1, "segmentation": 1})
             self.assertEqual(ck["memory_epochs"], {"image": 1, "pixel": 1})
             self.assertIn("MockTarget", (target / "metrics.csv").read_text(encoding="utf-8-sig"))
+            cfg["training"]["epochs"] = 2
+            resumed = engine.train(cfg, resume=Path(cfg["output_dir"]) / "last.pt", skip_test=True)
+            self.assertEqual(engine.load_checkpoint(resumed)["completed_epochs"], 2)
 
 
 if __name__ == "__main__":
